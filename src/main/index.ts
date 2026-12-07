@@ -222,6 +222,8 @@ const authQueue: AuthReq[] = []
 const tabs    = new Map<number, WebContentsView>()
 const tabMeta = new Map<number, TabMeta>()
 let activeId: number | null = null
+const tabZoom = new Map<number, number>()          // tabId → zoom level (0 = 100%)
+const closedTabs: { url: string; title: string }[] = []  // recently closed, most recent last
 
 // ── Sleeping tabs (memory saver) ──────────────────────────────────────────────
 // A background tab idle past the threshold is "slept": navigated to about:blank
@@ -448,6 +450,33 @@ function handleShortcut(key: string) {
     case 'l': win.webContents.send('key', 'l'); break
     case 'i': win.webContents.send('key', 'i'); break
     case 'k': showPalette(); break
+    case 'p': if (activeId !== null) tabs.get(activeId)?.webContents.print(); break
+    case 'devtools': if (activeId !== null) tabs.get(activeId)?.webContents.openDevTools(); break
+    case 'zoomin': {
+      if (activeId === null) break
+      const cur = tabZoom.get(activeId) ?? 0
+      const next = Math.min(5, cur + 0.5)
+      tabZoom.set(activeId, next)
+      tabs.get(activeId)?.webContents.setZoomLevel(next)
+      win.webContents.send('zoom:changed', { level: next })
+      break
+    }
+    case 'zoomout': {
+      if (activeId === null) break
+      const cur = tabZoom.get(activeId) ?? 0
+      const next = Math.max(-3, cur - 0.5)
+      tabZoom.set(activeId, next)
+      tabs.get(activeId)?.webContents.setZoomLevel(next)
+      win.webContents.send('zoom:changed', { level: next })
+      break
+    }
+    case 'zoomreset': {
+      if (activeId === null) break
+      tabZoom.set(activeId, 0)
+      tabs.get(activeId)?.webContents.setZoomLevel(0)
+      win.webContents.send('zoom:changed', { level: 0 })
+      break
+    }
   }
 }
 
@@ -524,10 +553,29 @@ function lockTrustedFrame(wc: Electron.WebContents) {
 // ── Intercept shortcuts in tab WebContentsViews ───────────────────────────────
 function interceptShortcuts(view: WebContentsView) {
   view.webContents.on('before-input-event', (event, input) => {
-    if (!input.meta || input.type !== 'keyDown') return
+    if (input.type !== 'keyDown') return
     const key = input.key.toLowerCase()
-    // Cmd+Shift+R → hard reload (ignore cache)
+    // F12 → DevTools (no modifier needed)
+    if (!input.meta && !input.control && !input.alt && key === 'f12') {
+      event.preventDefault(); handleShortcut('devtools'); return
+    }
+    if (!input.meta) return
+    // Cmd+Shift+R → hard reload
     if (key === 'r' && input.shift) { event.preventDefault(); handleShortcut('R'); return }
+    // Cmd+Shift+T → reopen closed tab
+    if (key === 't' && input.shift) { event.preventDefault(); win.webContents.send('key', 'T'); return }
+    // Cmd+F → find in page
+    if (key === 'f' && !input.shift && !input.alt) { event.preventDefault(); win.webContents.send('key', 'f'); return }
+    // Cmd+P → print
+    if (key === 'p' && !input.shift && !input.alt) { event.preventDefault(); handleShortcut('p'); return }
+    // Cmd+= or Cmd++ → zoom in
+    if ((key === '=' || key === '+') && !input.shift) { event.preventDefault(); handleShortcut('zoomin'); return }
+    // Cmd+- → zoom out
+    if (key === '-' && !input.shift) { event.preventDefault(); handleShortcut('zoomout'); return }
+    // Cmd+0 → zoom reset
+    if (key === '0' && !input.shift) { event.preventDefault(); handleShortcut('zoomreset'); return }
+    // Cmd+1-9 → switch to Nth tab (renderer resolves display order)
+    if (/^[1-9]$/.test(key) && !input.shift && !input.alt) { event.preventDefault(); win.webContents.send('key', key); return }
     if (!HANDLED_KEYS.has(key)) return
     event.preventDefault()
     handleShortcut(key)
@@ -616,6 +664,10 @@ function newTab(url = 'about:blank'): number {
     if (u && /^https?:/i.test(u)) view.webContents.loadURL(u).catch(() => {})
   })
 
+  view.webContents.on('found-in-page', (_, result) => {
+    if (!win.isDestroyed()) win.webContents.send('find:result', { tabId: id, ...result })
+  })
+
   view.webContents.on('context-menu', (_, params) => {
     const items: MenuItemConstructorOptions[] = []
 
@@ -677,13 +729,23 @@ function newTab(url = 'about:blank'): number {
     }
 
     items.push(
+      { label: 'Duplicate Tab', click: () => {
+        const meta = tabMeta.get(id)
+        if (meta?.url) {
+          const newId = newTab(meta.url)
+          activateTab(newId)
+          win.webContents.send('tab:opened', newId)
+        }
+      }},
+      { type: 'separator' },
       { label: 'Save Page As…', click: () => view.webContents.downloadURL(view.webContents.getURL()) },
       { label: 'View Page Source', click: () => {
         const newId = newTab(`view-source:${view.webContents.getURL()}`)
         activateTab(newId)
         win.webContents.send('tab:opened', newId)
       }},
-      { label: 'Inspect (Network Inspector)', click: () => win.webContents.send('key', 'i') },
+      { label: 'Network Inspector', click: () => win.webContents.send('key', 'i') },
+      { label: 'Inspect Page (DevTools)', click: () => view.webContents.openDevTools() },
     )
 
     if (items.length) Menu.buildFromTemplate(items).popup({ window: win })
@@ -723,7 +785,16 @@ function wakeTab(id: number) {
   if (!sleepingIds.has(id)) return
   const url = sleepUrl.get(id)
   sleepingIds.delete(id); sleepUrl.delete(id)
-  if (url) tabs.get(id)?.webContents.loadURL(url).catch(() => {})
+  if (url) {
+    const view = tabs.get(id)
+    if (view) {
+      view.webContents.loadURL(url).catch(() => {})
+      const zoom = tabZoom.get(id)
+      if (zoom !== undefined && zoom !== 0) {
+        view.webContents.once('did-finish-load', () => view.webContents.setZoomLevel(zoom))
+      }
+    }
+  }
   if (!win.isDestroyed()) win.webContents.send('tab:wake', { id })
 }
 
@@ -758,6 +829,9 @@ function activateTab(id: number, focusURL = false) {
   activeId = id
   lastActive.set(id, Date.now())
   enforceWarmCap()                 // sleep least-recently-used background tabs beyond the cap
+  const zoom = tabZoom.get(id) ?? 0
+  view.webContents.setZoomLevel(zoom)
+  win.webContents.send('zoom:changed', { level: zoom })
   sendToAll('activated', id)
   win.webContents.send('nav-state', {
     id,
@@ -817,17 +891,27 @@ function buildMenu() {
       { role: 'quit', label: 'Quit Radical Browser' },
     ]},
     { label: 'Browser', submenu: [
-      { label: 'New Tab',           ...sc('CmdOrCtrl+T'), click: () => handleShortcut('t') },
-      { label: 'Close Tab',         ...sc('CmdOrCtrl+W'), click: () => handleShortcut('w') },
+      { label: 'New Tab',              ...sc('CmdOrCtrl+T'),       click: () => handleShortcut('t') },
+      { label: 'Close Tab',            ...sc('CmdOrCtrl+W'),       click: () => handleShortcut('w') },
+      { label: 'Reopen Closed Tab',    ...sc('CmdOrCtrl+Shift+T'), click: () => win.webContents.send('key', 'T') },
       { type: 'separator' },
-      { label: 'Command Palette',   accelerator: 'CmdOrCtrl+K', click: () => showPalette() },
-      { label: 'Network Inspector', ...sc('CmdOrCtrl+I'), click: () => handleShortcut('i') },
+      { label: 'Command Palette',      accelerator: 'CmdOrCtrl+K', click: () => showPalette() },
+      { label: 'Network Inspector',    ...sc('CmdOrCtrl+I'),       click: () => handleShortcut('i') },
+      { label: 'Find in Page',         ...sc('CmdOrCtrl+F'),       click: () => win.webContents.send('key', 'f') },
       { type: 'separator' },
-      { label: 'Focus URL Bar',     ...sc('CmdOrCtrl+L'), click: () => handleShortcut('l') },
-      { label: 'Reload',            ...sc('CmdOrCtrl+R'),       click: () => handleShortcut('r') },
-      { label: 'Hard Reload',       ...sc('CmdOrCtrl+Shift+R'), click: () => handleShortcut('R') },
-      { label: 'Go Back',           ...sc('CmdOrCtrl+['), click: () => handleShortcut('[') },
-      { label: 'Go Forward',        ...sc('CmdOrCtrl+]'), click: () => handleShortcut(']') },
+      { label: 'Focus URL Bar',        ...sc('CmdOrCtrl+L'),       click: () => handleShortcut('l') },
+      { label: 'Reload',               ...sc('CmdOrCtrl+R'),       click: () => handleShortcut('r') },
+      { label: 'Hard Reload',          ...sc('CmdOrCtrl+Shift+R'), click: () => handleShortcut('R') },
+      { label: 'Go Back',              ...sc('CmdOrCtrl+['),       click: () => handleShortcut('[') },
+      { label: 'Go Forward',           ...sc('CmdOrCtrl+]'),       click: () => handleShortcut(']') },
+      { type: 'separator' },
+      { label: 'Print',                ...sc('CmdOrCtrl+P'),       click: () => handleShortcut('p') },
+      { label: 'Inspect Page (DevTools)', ...sc('F12'),            click: () => handleShortcut('devtools') },
+    ]},
+    { label: 'View', submenu: [
+      { label: 'Zoom In',              ...sc('CmdOrCtrl+='),       click: () => handleShortcut('zoomin') },
+      { label: 'Zoom Out',             ...sc('CmdOrCtrl+-'),       click: () => handleShortcut('zoomout') },
+      { label: 'Actual Size',          ...sc('CmdOrCtrl+0'),       click: () => handleShortcut('zoomreset') },
     ]},
     { label: 'Edit', submenu: [
       { role: 'undo' }, { role: 'redo' }, { type: 'separator' },
@@ -948,10 +1032,11 @@ app.whenReady().then(() => {
   })
 
   // ── BrowserWindow ─────────────────────────────────────────────────────────
+  const isMac = process.platform === 'darwin'
   win = new BrowserWindow({
     width: 1400, height: 900, minWidth: 800, minHeight: 600,
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 20 },
+    titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
+    ...(isMac ? { trafficLightPosition: { x: 16, y: 20 } } : {}),
     backgroundColor: '#0d0d0d',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -996,11 +1081,17 @@ app.whenReady().then(() => {
     // Closing the tab that's in fullscreen would leave the window stuck in OS
     // fullscreen (its leave event never fires) — bail out of fullscreen first.
     if (htmlFullscreen && id === activeId) { htmlFullscreen = false; if (win.isFullScreen()) win.setFullScreen(false) }
+    // Save to closed-tabs stack so Cmd+Shift+T can reopen it
+    const meta = tabMeta.get(id)
+    if (meta?.url && /^https?:/i.test(meta.url)) {
+      closedTabs.push({ url: meta.url, title: meta.title })
+      if (closedTabs.length > 15) closedTabs.shift()
+    }
     win.contentView.removeChildView(view)
     view.webContents.close()
     tabs.delete(id); tabMeta.delete(id)
     lastActive.delete(id); keepAwake.delete(id); sleepingIds.delete(id); sleepUrl.delete(id)
-    blockedCount.delete(id); lastCrashReload.delete(id)
+    blockedCount.delete(id); lastCrashReload.delete(id); tabZoom.delete(id)
     if (activeId === id) {
       activeId = null
       const remaining = [...tabs.keys()]
@@ -1020,6 +1111,15 @@ app.whenReady().then(() => {
       }},
       { label: 'Sleep Tab Now', enabled: id !== activeId && !sleepingIds.has(id),
         click: () => sleepTab(id, true) },
+      { type: 'separator' },
+      { label: 'Duplicate Tab', click: () => {
+        const m = tabMeta.get(id)
+        if (m?.url) {
+          const newId = newTab(m.url)
+          activateTab(newId)
+          win.webContents.send('tab:opened', newId)
+        }
+      }},
     ]
     Menu.buildFromTemplate(items).popup({ window: win })
   })
@@ -1041,6 +1141,40 @@ app.whenReady().then(() => {
     return { installed: !!findTorBin(), state: torState, progress: torProgress }
   })
   ipcMain.handle('tab:stop',   (_, id: number) => tabs.get(id)?.webContents.stop())
+
+  ipcMain.handle('tab:find', (_, opts: { text: string; forward?: boolean; findNext?: boolean; matchCase?: boolean }) => {
+    if (activeId === null) return
+    const view = tabs.get(activeId)
+    if (!view) return
+    if (!opts.text) { view.webContents.stopFindInPage('clearSelection'); return }
+    view.webContents.findInPage(opts.text, {
+      forward: opts.forward ?? true,
+      findNext: opts.findNext ?? false,
+      matchCase: opts.matchCase ?? false,
+    })
+  })
+
+  ipcMain.handle('tab:find-stop', () => {
+    if (activeId !== null) tabs.get(activeId)?.webContents.stopFindInPage('clearSelection')
+  })
+
+  ipcMain.handle('tab:reopen', () => {
+    const entry = closedTabs.pop()
+    if (!entry) return null
+    const id = newTab(entry.url)
+    activateTab(id, false)
+    win.webContents.send('tab:opened', id)
+    return id
+  })
+
+  ipcMain.handle('tab:duplicate', (_, id: number) => {
+    const m = tabMeta.get(id)
+    if (!m?.url) return null
+    const newId = newTab(m.url)
+    activateTab(newId)
+    win.webContents.send('tab:opened', newId)
+    return newId
+  })
 
   ipcMain.handle('net:body', async (_, { tabId, reqId }: { tabId: number; reqId: string }) => {
     // Best-effort CDP body fetch — may not be available
@@ -1163,15 +1297,31 @@ app.whenReady().then(() => {
 
   // window.prompt() backing — synchronous native dialog (Electron has no prompt).
   ipcMain.on('window-prompt', (event, { message, defaultValue }: { message: string; defaultValue: string }) => {
-    const script = `on run argv
+    if (process.platform === 'darwin') {
+      const script = `on run argv
   set r to display dialog (item 1 of argv) default answer (item 2 of argv) buttons {"Cancel", "OK"} default button "OK" with title "Radical Browser"
   return text returned of r
 end run`
-    try {
-      const out = execFileSync('osascript', ['-e', script, message || ' ', defaultValue || ''], { encoding: 'utf8', timeout: 120000 })
-      event.returnValue = out.replace(/\n$/, '')
-    } catch {
-      event.returnValue = null   // user cancelled (or dialog error)
+      try {
+        const out = execFileSync('osascript', ['-e', script, message || ' ', defaultValue || ''], { encoding: 'utf8', timeout: 120000 })
+        event.returnValue = out.replace(/\n$/, '')
+      } catch {
+        event.returnValue = null
+      }
+    } else if (process.platform === 'linux') {
+      try {
+        const out = execFileSync('zenity', [
+          '--entry',
+          '--title', 'Radical Browser',
+          '--text', message || ' ',
+          '--entry-text', defaultValue || '',
+        ], { encoding: 'utf8', timeout: 120000 })
+        event.returnValue = out.replace(/\n$/, '')
+      } catch {
+        event.returnValue = null
+      }
+    } else {
+      event.returnValue = null  // Windows: no native prompt
     }
   })
   // "/" pressed in a tab → pull focus back to the chrome and into the URL bar.

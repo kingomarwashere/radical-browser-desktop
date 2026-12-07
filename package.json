@@ -1,6 +1,6 @@
 {
   "name": "radical-browser-desktop",
-  "version": "0.3.20",
+  "version": "0.4.0",
   "description": "The browser built for builders.",
   "author": "The Radical Party",
   "private": true,
@@ -11,6 +11,7 @@
     "dev": "NODE_ENV=development node build.mjs && electron .",
     "start": "electron .",
     "dist": "npm run typecheck && node build.mjs && electron-builder --mac dmg --arm64 --publish never && electron-builder --mac dmg --x64 --publish never",
+    "dist:linux": "npm run typecheck && node build.mjs && electron-builder --linux --publish never",
     "dist:all": "npm run typecheck && node build.mjs && electron-builder --mac --linux --win --publish never"
   },
   "build": {
@@ -40,6 +41,14 @@
       "gatekeeperAssess": false,
       "entitlements": "assets/entitlements.mac.plist",
       "entitlementsInherit": "assets/entitlements.mac.plist"
+    },
+    "linux": {
+      "icon": "assets/icon.png",
+      "category": "Network",
+      "target": [
+        { "target": "AppImage", "arch": ["x64", "arm64"] },
+        { "target": "deb", "arch": ["x64", "arm64"] }
+      ]
     },
     "dmg": {
       "title": "Radical Browser",

@@ -157,6 +157,61 @@
       background: var(--bg); border-radius: 3px; padding: 0 1px; line-height: 1.2;
     }
 
+    /* ── find bar ──────────────────────────────────────────── */
+    #find-bar {
+      position: fixed;
+      top: calc(var(--tab-h) + var(--nav-h));
+      right: 12px;
+      display: none;
+      align-items: center;
+      gap: 4px;
+      background: var(--bg2);
+      border: 1px solid var(--border);
+      border-top: none;
+      border-radius: 0 0 8px 8px;
+      padding: 6px 8px;
+      z-index: 200;
+      box-shadow: 0 4px 16px rgba(0,0,0,.5);
+    }
+    #find-bar.visible { display: flex; }
+
+    #find-input {
+      width: 190px; height: 26px;
+      background: var(--bg3); border: 1px solid var(--border); border-radius: 6px;
+      padding: 0 8px; color: var(--text);
+      font: 12px/1 -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
+      outline: none;
+      user-select: text; -webkit-user-select: text;
+    }
+    #find-input:focus { border-color: var(--accent); }
+    #find-input.no-match { background: rgba(248,81,73,.12); border-color: var(--red); }
+
+    #find-status {
+      font-size: 11px; color: var(--text2); white-space: nowrap;
+      min-width: 48px; text-align: center;
+    }
+    .find-btn {
+      width: 22px; height: 22px; border: none; background: none;
+      color: var(--text2); font-size: 12px; border-radius: 4px;
+      cursor: default; display: flex; align-items: center; justify-content: center;
+      transition: background 80ms, color 80ms; padding: 0;
+    }
+    .find-btn:hover { background: var(--bg3); color: var(--text); }
+    .find-btn-close { font-size: 15px; color: var(--text3); }
+
+    /* ── zoom pill ─────────────────────────────────────────── */
+    #zoom-pill {
+      display: none;
+      align-items: center;
+      height: 22px; padding: 0 7px;
+      background: var(--bg3); border: 1px solid var(--border); border-radius: 5px;
+      font-size: 11px; color: var(--text2);
+      cursor: default; white-space: nowrap; flex-shrink: 0;
+      transition: background 80ms, color 80ms;
+    }
+    #zoom-pill.visible { display: flex; }
+    #zoom-pill:hover { background: var(--bg4); color: var(--text); }
+
   </style>
 </head>
 <body>
@@ -170,12 +225,22 @@
       <div class="nav-btn dim" id="btn-back"    title="Back (⌘[)">←</div>
       <div class="nav-btn dim" id="btn-forward" title="Forward (⌘])">→</div>
       <div class="nav-btn"     id="btn-reload"  title="Reload (⌘R) — ⇧-click or ⌘⇧R to hard reload">↻</div>
-      <input id="url-bar" type="text" placeholder="Search or enter URL…" spellcheck="false" autocomplete="off">
+      <input id="url-bar" type="text" placeholder="Search or enter URL… (⌘L)" spellcheck="false" autocomplete="off">
+      <div id="zoom-pill" title="Zoom — click to reset to 100% (⌘0)"></div>
       <div class="nav-btn" id="btn-shield" title="Ad blocking">🛡️<span class="shield-count" id="shield-count"></span></div>
-      <div class="nav-btn" id="btn-bookmark" title="Bookmark this page">☆</div>
+      <div class="nav-btn" id="btn-bookmark" title="Bookmark this page (⌘D)">☆</div>
       <div class="nav-btn" id="btn-cast" title="Cast video to Chromecast or AirPlay">📺</div>
       <div class="nav-btn" id="btn-tor" title="Tor: off">🧅</div>
     </div>
+  </div>
+
+  <!-- find bar -->
+  <div id="find-bar">
+    <input id="find-input" type="text" placeholder="Find in page…" spellcheck="false" autocomplete="off">
+    <span id="find-status"></span>
+    <button class="find-btn" id="find-prev" title="Previous (⇧↵)">↑</button>
+    <button class="find-btn" id="find-next" title="Next (↵)">↓</button>
+    <button class="find-btn find-btn-close" id="find-close" title="Close (Esc)">×</button>
   </div>
 
   <script src="app.js"></script>

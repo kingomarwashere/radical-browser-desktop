@@ -12,7 +12,7 @@ declare const browser: {
   togglePanel:     ()                        => Promise<{ open: boolean }>
   torStatus:       ()                        => Promise<{ installed: boolean; state: string; progress: number }>
   torToggle:       ()                        => Promise<{ installed: boolean; state: string; progress: number }>
-  saveSession:     (data: object)           => void
+  saveSession:     (data: object)            => void
   omniQuery:       (text: string, left: number, width: number) => Promise<Suggestion[]>
   omniSelect:      (sel: number)             => Promise<void>
   omniHide:        ()                        => Promise<void>
@@ -23,6 +23,10 @@ declare const browser: {
   castMenu:        ()                        => Promise<void>
   castState:       ()                        => Promise<CastState>
   castStop:        ()                        => Promise<CastState>
+  find:            (opts: { text: string; forward?: boolean; findNext?: boolean; matchCase?: boolean }) => Promise<void>
+  findStop:        ()                        => Promise<void>
+  reopenTab:       ()                        => Promise<number | null>
+  duplicateTab:    (id: number)              => Promise<number | null>
   on:              (ch: string, fn: (...a: unknown[]) => void) => void
 }
 interface CastState { casting: boolean; device?: string; kind?: string; media?: string; error?: string }
@@ -95,6 +99,84 @@ function updateBookmarkBtn() {
   btn.classList.toggle('bookmarked', marked)
   btn.style.opacity = valid ? '1' : '0.3'
 }
+
+// ── Find in page ──────────────────────────────────────────────────────────
+const findBar    = $('find-bar')
+const findInput  = $('find-input') as HTMLInputElement
+const findStatus = $('find-status')
+let findVisible  = false
+let findText     = ''
+
+function openFind() {
+  findVisible = true
+  findBar.classList.add('visible')
+  findInput.focus()
+  findInput.select()
+  if (findInput.value) triggerFind(findInput.value, true, false)
+}
+
+function closeFind() {
+  if (!findVisible) return
+  findVisible = false
+  findBar.classList.remove('visible')
+  findInput.classList.remove('no-match')
+  findStatus.textContent = ''
+  browser.findStop()
+}
+
+function triggerFind(text: string, forward = true, findNext = false) {
+  findText = text
+  if (!text.trim()) {
+    findStatus.textContent = ''
+    findInput.classList.remove('no-match')
+    browser.findStop()
+    return
+  }
+  browser.find({ text, forward, findNext })
+}
+
+$('find-prev').addEventListener('click',  () => { if (findText) triggerFind(findText, false, true) })
+$('find-next').addEventListener('click',  () => { if (findText) triggerFind(findText, true,  true) })
+$('find-close').addEventListener('click', () => closeFind())
+
+findInput.addEventListener('input', () => { triggerFind(findInput.value, true, false) })
+findInput.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { e.preventDefault(); closeFind(); return }
+  if (e.key === 'Enter')  { e.preventDefault(); if (findText) triggerFind(findText, !e.shiftKey, true) }
+})
+
+browser.on('find:result', (raw: unknown) => {
+  const { tabId, activeMatchOrdinal, matches } = raw as { tabId: number; activeMatchOrdinal: number; matches: number }
+  if (tabId !== active) return
+  const hasText = findInput.value.length > 0
+  findInput.classList.toggle('no-match', hasText && matches === 0)
+  findStatus.textContent = matches > 0 ? `${activeMatchOrdinal}/${matches}` : hasText ? 'No matches' : ''
+})
+
+// ── Zoom pill ─────────────────────────────────────────────────────────────
+const zoomPill = $('zoom-pill')
+let currentZoomLevel = 0
+
+function updateZoomPill(level: number) {
+  currentZoomLevel = level
+  if (level === 0) {
+    zoomPill.classList.remove('visible')
+    return
+  }
+  const pct = Math.round(Math.pow(1.2, level) * 100)
+  zoomPill.textContent = `${pct}%`
+  zoomPill.classList.add('visible')
+}
+
+// Clicking zoom pill resets to 100%
+zoomPill.addEventListener('click', () => {
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: '0', metaKey: true, bubbles: true }))
+})
+
+browser.on('zoom:changed', (raw: unknown) => {
+  const { level } = raw as { level: number }
+  updateZoomPill(level)
+})
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 const SEARCH_URL = 'https://search.theradicalparty.com'
@@ -261,7 +343,7 @@ browser.on('session:restore', (data: unknown) => {
 })
 browser.on('activated', (id: unknown) => {
   const nid = id as number
-  if (nid !== active) prevActive = active   // remember the tab we're leaving
+  if (nid !== active) { prevActive = active; closeFind() }   // close find when switching tabs
   active = nid; syncURLBar(); renderTabs(); updateBookmarkBtn(); persistSession(); refreshShield()
 })
 browser.on('nav', (data: unknown) => {
@@ -313,10 +395,14 @@ browser.on('tab:keepawake', (data: unknown) => {
 // ── Key handler ───────────────────────────────────────────────────────────
 browser.on('key', (k: unknown) => handleKey(k as string))
 document.addEventListener('keydown', e => {
-  if (!e.metaKey) return
+  if (!e.metaKey && !e.ctrlKey) return
   const key = e.key.toLowerCase()
   if (key === 'k') return  // palette handled in main
-  if (key === 'r' && e.shiftKey) { e.preventDefault(); handleKey('R'); return }  // hard reload
+  if (key === 'r' && e.shiftKey) { e.preventDefault(); handleKey('R'); return }
+  if (key === 't' && e.shiftKey) { e.preventDefault(); handleKey('T'); return }
+  if (key === 'f' && !e.shiftKey && !e.altKey) { e.preventDefault(); handleKey('f'); return }
+  // Cmd+1-9 → switch tabs (e.key is '1'-'9', not lowercase)
+  if (/^[1-9]$/.test(e.key) && !e.shiftKey && !e.altKey) { e.preventDefault(); handleKey(e.key); return }
   if (!['t','w','r','[',']','l','i'].includes(key)) return
   e.preventDefault()
   handleKey(key)
@@ -341,6 +427,16 @@ async function handleKey(key: string) {
     case ']': if (active !== null) browser.forward(active); break
     case 'l': urlBar.focus(); urlBar.select(); break
     case 'i': togglePanel(); break
+    case 'f': openFind(); break
+    case 'T': browser.reopenTab(); break
+    default: {
+      // Cmd+1-9 → switch to Nth tab in display order
+      if (/^[1-9]$/.test(key)) {
+        const n = parseInt(key) - 1
+        const ids = order.filter(id => tabs.has(id))
+        if (n < ids.length) await activateTab(ids[n])
+      }
+    }
   }
 }
 
@@ -417,7 +513,12 @@ urlBar.addEventListener('keydown', async e => {
     if (active === null) return
     const target = selIndex >= 0 ? suggestions[selIndex].url : (autofillUrl ?? toURL(urlBar.value))
     closeOmnibox()
-    await browser.go(active, target)
+    if (ev.metaKey || ev.ctrlKey) {
+      // Cmd+Enter → open in new tab
+      await browser.newTab(target)
+    } else {
+      await browser.go(active, target)
+    }
     urlBar.blur()
   }
 })

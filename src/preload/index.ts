@@ -28,6 +28,10 @@ contextBridge.exposeInMainWorld('browser', {
   getResponseBody: (tabId: number, reqId: string)    => ipcRenderer.invoke('net:body', { tabId, reqId }),
   getCookies:      (tabId: number)                   => ipcRenderer.invoke('net:cookies', tabId),
   replay:          (opts: object)                    => ipcRenderer.invoke('net:replay', opts),
+  find:            (opts: object)                    => ipcRenderer.invoke('tab:find', opts),
+  findStop:        ()                                => ipcRenderer.invoke('tab:find-stop'),
+  reopenTab:       ()                                => ipcRenderer.invoke('tab:reopen'),
+  duplicateTab:    (id: number)                      => ipcRenderer.invoke('tab:duplicate', id),
   on: (channel: string, fn: (...a: unknown[]) => void) => {
     ipcRenderer.on(channel, (_, ...args) => fn(...args))
   },
